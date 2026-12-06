@@ -62,6 +62,16 @@
 .info-rows>div{display:grid;grid-template-columns:96px minmax(0,1fr);gap:14px;padding:12px 24px;font-size:13px}
 .info-rows>div+div{border-top:1px solid var(--line)}.info-rows dt{color:var(--muted)}.info-rows dd{margin:0;color:#c1c0cd}
 .pagedbox{display:flex;flex-direction:column}
+.op-card{max-width:760px;padding:16px 0 0;margin-bottom:16px}.op-card h2{font-size:16px;padding:0 24px 10px}
+.op-card .info-rows{border:0;border-radius:0;margin:0;max-width:none}.op-card .info-rows dd{overflow-wrap:anywhere}
+.scope-recovery{padding:0 24px 16px}.scope-recovery:empty{display:none}.scope-recovery .context{overflow-wrap:anywhere;margin-bottom:8px}
+#scope-recover[hidden],#scope-recovery-note[hidden]{display:none}#scope-recover{white-space:normal;max-width:100%}
+/* FOLIO-SKL-01: recent-records panel + long-text wrapping (a long unbroken token must never widen the page) */
+.recent-row{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:12px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}
+.recent-row strong{font-size:13px;font-weight:500;overflow-wrap:anywhere}.recent-row small{display:block;font-size:11px;margin-top:2px;overflow-wrap:anywhere}.recent-row .time{color:var(--muted);font-size:11px;text-align:right}
+.record summary>div,.recent-row>div{min-width:0}.record summary strong,.record summary small,.record-content p,.record-content .notice{overflow-wrap:anywhere}
+@media(min-width:1600px){#paper-home>.recent{grid-column:1/-1}}
+@media(max-width:640px){.recent-row{grid-template-columns:44px minmax(0,1fr)}.recent-row .time{grid-column:2;text-align:left}}
 
 @media(min-width:851px){
  .panel{padding:20px;margin-bottom:16px}.heading{margin-bottom:14px}.tabs{margin-bottom:16px}.control{margin-bottom:16px;padding:11px 18px}
@@ -70,6 +80,15 @@
 }
 @media(min-width:1600px){#paper-history:not([hidden]){align-items:stretch}#paper-history>.panel{display:flex;flex-direction:column}}
 @media(max-width:850px){.info-rows>div{grid-template-columns:80px minmax(0,1fr);padding:11px 16px}.budget-card{padding:16px}}
+@media(max-width:640px){.info-rows>div{grid-template-columns:1fr;gap:2px;padding:10px 16px}.op-card h2,.scope-recovery{padding-left:16px;padding-right:16px}.op-card{padding-top:14px}}
+.op-card dd{line-height:1.5}.scope-recovery:not(:has(button:not([hidden]))){display:none}.op-card .info-rows{margin-bottom:6px}
+/* FINALIZE-02: desktop settings = 운용 현황 | 운용 금액 side by side (display:contents lifts the form's children into the grid); under 1024px stays one column. */
+@media(min-width:1024px){
+ #paper-settings:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px;align-items:stretch}
+ #paper-settings>.settings-intro,#settings-form>#settings-error,#settings-form>.savebar{grid-column:1/-1}
+ #settings-form{display:contents}
+ .op-card,.budget-card{max-width:none;margin-bottom:12px}
+}
 </style>
 <link rel="stylesheet" href="/static/pagination.css">
 </head>
@@ -85,8 +104,8 @@
  <main id="main" tabindex="-1">
   <div class="heading"><div><h1 id="page-title">모의매매</h1><p class="sub" id="page-sub">나의 기준으로 맡기고, 운용의 흐름을 확인하세요.</p></div></div>
   <section id="page-paper" aria-label="모의매매">
-   <div class="tabs" role="tablist" aria-label="모의매매 화면"><button role="tab" id="tab-home" aria-controls="paper-home" aria-selected="true" data-tab="home" class="active">운용 홈</button><button role="tab" id="tab-settings" aria-controls="paper-settings" aria-selected="false" tabindex="-1" data-tab="settings">투자 설정</button><button role="tab" id="tab-history" aria-controls="paper-history" aria-selected="false" tabindex="-1" data-tab="history">투자 내역</button></div>
-   <div class="control" aria-label="자동매매 실행·정지"><div><div class="status-copy"><strong id="run-label" class="muted"><i class="dot"></i> 시작 대기</strong><small id="run-reason"></small></div><p class="control-note" id="run-next"></p></div><div class="actions"><button id="prepare" hidden>가상 모의계좌 준비</button><button class="primary" id="start">시작</button><button id="pause" disabled>일시정지</button><button class="danger" id="emergency">긴급정지</button></div></div>
+   <div class="tabs" role="tablist" aria-label="모의매매 화면"><button role="tab" id="tab-home" aria-controls="paper-home" aria-selected="true" data-tab="home" class="active">운용 홈</button><button role="tab" id="tab-settings" aria-controls="paper-settings" aria-selected="false" tabindex="-1" data-tab="settings">운용 설정</button><button role="tab" id="tab-history" aria-controls="paper-history" aria-selected="false" tabindex="-1" data-tab="history">투자 내역</button></div>
+   <div class="control" aria-label="자동매매 실행·정지"><div><div class="status-copy"><strong id="run-label" class="muted"><i class="dot"></i> 시작 대기</strong><small id="run-reason"></small></div><p class="control-note" id="run-next"></p></div><div class="actions"><button class="primary" id="start">시작</button><button id="pause" disabled>일시정지</button><button class="danger" id="emergency">긴급정지</button></div></div>
    <section role="tabpanel" aria-labelledby="tab-home" id="paper-home">
     <div class="wealth"><div class="wealth-label">모의 총자산 <span class="badge">PAPER</span></div><div class="wealth-value num" id="wealth-value">—<span>원</span></div><small id="wealth-note"></small></div>
     <div class="pnl-grid"><article class="pnl-card"><h2 id="period-title">오늘 손익</h2><strong class="value num" id="period-value">—</strong><small id="period-basis"></small></article><article class="pnl-card"><h2>전체 누적 손익</h2><strong class="value num" id="total-profit">—</strong><small>운용 시작 이후 · 비용 반영 · 입출금 없음</small></article></div>
@@ -100,12 +119,13 @@
     </article>
     <div class="summary-grid"><article class="stat"><span class="field-label">모의 보유 자산</span><strong class="value num" id="holdings-value">—</strong><small>보유 주식의 현재 평가금액</small></article><article class="stat"><span class="field-label">남은 현금</span><strong class="value num" id="cash-value">—</strong><small>현재 보유 현금</small></article><article class="stat"><span class="field-label">보유 종목</span><strong class="value num" id="holdings-count">—</strong><small>현재 보유 중인 종목 수</small></article></div>
     <article class="panel holdings"><div class="row section-head"><h2>현재 보유 종목</h2><button class="link small" data-go-history>전체 보기 →</button></div><div class="table-wrap pagedbox" id="home-holdings"></div></article>
+    <article class="panel recent" data-testid="recent-records" aria-labelledby="recent-title"><div class="row section-head"><div><h2 id="recent-title">최근 기록</h2><p class="sub" id="recent-count"></p></div><button class="link small" data-go-history>전체 기록 보기 →</button></div><div id="recent-list"></div></article>
    </section>
    <section role="tabpanel" aria-labelledby="tab-settings" id="paper-settings" hidden>
     <div class="notice settings-intro">저장하면 <strong>신규 매수부터 적용</strong>됩니다. 기존 보유분은 매수 당시 청산 기준을 유지하며, 자동매매 실행 중에는 설정을 바꿀 수 없습니다.</div>
+    <section class="panel op-card" aria-labelledby="op-title"><h2 id="op-title">운용 현황</h2><dl class="info-rows" data-testid="op-summary"><div><dt>투자 대상</dt><dd id="op-target">확인 중…</dd></div><div><dt>진입</dt><dd id="op-entry">확인 중…</dd></div><div><dt>청산</dt><dd id="op-exit">확인 중…</dd></div><div><dt>상태</dt><dd id="op-state" role="status" aria-live="polite">확인 중…</dd></div><div><dt>적용</dt><dd id="op-applied">확인 중…</dd></div></dl><div class="scope-recovery" id="scope-recovery-box"><p id="scope-recovery-note" class="context"></p><button type="button" id="scope-recover" data-testid="scope-recovery" hidden>관리 범위를 자동매매 보유분으로 변경</button></div></section>
     <form id="settings-form" novalidate>
-    <section class="panel budget-card" aria-labelledby="budget-title"><div class="budget-top"><h2 id="budget-title">투자 자금</h2><p>자동투자에 사용할 최대 금액</p></div><label class="field-label" for="budget">자동투자 최대 사용 금액</label><div class="amount-input"><input id="budget" type="text" inputmode="numeric" autocomplete="off" aria-describedby="budget-help"><span>원</span></div><input id="budget-slider" aria-label="자동투자 비율" type="range" min="0" max="100" step="1"><div class="range-labels"><span>0%</span><span id="budget-percent">50%</span><span id="budget-max">100%</span></div><div class="ratio" aria-label="빠른 투자 비율"><button type="button" data-ratio="25">25%</button><button type="button" data-ratio="50">50%</button><button type="button" data-ratio="75">75%</button><button type="button" data-ratio="100">100%</button></div><p class="context" id="budget-help">모의 총자산의 0~100% 안에서 정할 수 있습니다. 자동매매가 보유·매수할 수 있는 최대 금액이며 직접 하는 모의 주문에는 적용되지 않습니다.</p></section>
-    <dl class="info-rows"><div><dt>투자 대상</dt><dd id="sector-help">국내 주식 · FOLIO 추천 (업종·종목은 직접 고르지 않습니다)</dd></div><div><dt>청산 기준</dt><dd id="exit-help">FOLIO 기본 기준 · 매수분마다 기록되며 보유 종목 상세에서 확인할 수 있습니다</dd></div></dl>
+    <section class="panel budget-card" aria-labelledby="budget-title"><div class="budget-top"><h2 id="budget-title">운용 금액</h2><p>자동투자에 사용할 최대 금액</p></div><label class="field-label" for="budget">운용 금액 (자동투자 최대 사용 금액)</label><div class="amount-input"><input id="budget" type="text" inputmode="numeric" autocomplete="off" aria-describedby="budget-help"><span>원</span></div><input id="budget-slider" aria-label="자동투자 비율" type="range" min="0" max="100" step="1"><div class="range-labels"><span>0%</span><span id="budget-percent">50%</span><span id="budget-max">100%</span></div><div class="ratio" aria-label="빠른 투자 비율"><button type="button" data-ratio="25">25%</button><button type="button" data-ratio="50">50%</button><button type="button" data-ratio="75">75%</button><button type="button" data-ratio="100">100%</button></div><p class="context" id="budget-help">모의 총자산의 0~100% 안에서 정할 수 있습니다. 자동매매가 보유·매수할 수 있는 최대 금액이며 직접 하는 모의 주문에는 적용되지 않습니다.</p></section>
     <div id="settings-error" class="error" role="alert"></div><div class="savebar"><div><span class="badge" id="draft-summary"></span><small id="save-status" style="display:block;margin-top:4px"></small></div><div class="flex"><button class="primary" type="submit" id="save-button">설정 저장·적용</button><button type="button" id="revert">되돌리기</button><button type="button" id="defaults">초기값으로</button></div></div>
     </form>
    </section>

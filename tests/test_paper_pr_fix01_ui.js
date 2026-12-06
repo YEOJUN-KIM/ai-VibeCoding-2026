@@ -32,8 +32,8 @@ let n = 0; const ok = (x, y) => { assert.deepEqual(x, y); n++; };
     assert.match($('#run-reason').textContent, /관리 범위/); n++;
   }
   ok(calls, []);
-  // 3) missing field (older server) is treated as AUTO, never as a legacy scope.
-  const legacy = status('AUTO'); delete legacy.management_scope; show(legacy); ok([$('#scope-recover').hidden, $('#start').disabled], [true, false]);
+  // 3) FOLIO-SKL-01 UI05: a missing scope is unknown: no recovery offered and Start stays disabled (never assumed AUTO).
+  const legacy = status('AUTO'); delete legacy.management_scope; show(legacy); ok([$('#scope-recover').hidden, $('#start').disabled], [true, true]);
   // 4) a running run never offers the change (the server would refuse it anyway).
   show(status('ALL', 'running')); ok($('#scope-recover').hidden, true);
   // 5) declining the confirmation changes nothing and sends nothing.

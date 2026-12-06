@@ -57,7 +57,7 @@ html = sub(html, '<p class="control-note" id="run-next">버튼은 화면 상태�
 html = sub(html, '<small id="run-reason">저장된 투자 기준으로 가상 운용을 시작할 수 있어요.</small>', '<small id="run-reason"></small>')
 
 # PAPER-SIMPLIFY-02: the legacy /paper screen is gone, so account preparation (virtual 10,000,000 KRW) is a button here.
-html = sub(html, '<button class="primary" id="start">', '<button id="prepare" hidden>가상 모의계좌 준비</button><button class="primary" id="start">')
+# FOLIO-SKL-01 UI04: no account prepare/select/create button; the page only uses the single existing default PAPER account.
 
 # --- home: replace fictional numbers with ids filled by the script
 html = cut(html, '<div class="wealth">', '</small></div>',
@@ -121,17 +121,24 @@ html = sub(html, '<p class="sub">가상 기록 · 행을 펼쳐 거래 또는 �
 # information rows. The amount field is a text input (inputmode numeric) so thousands separators can be shown while typing.
 SETTINGS_NEW = (
     '<div class="notice settings-intro">저장하면 <strong>신규 매수부터 적용</strong>됩니다. 기존 보유분은 매수 당시 청산 기준을 유지하며, 자동매매 실행 중에는 설정을 바꿀 수 없습니다.</div>\n'
+    # FOLIO-UI-FINALIZE-01: the operating summary (status response only) sits first, above the input; it replaces the former static
+    # 투자 대상 / 청산 기준 rows (no duplicates). Only the 상태 row is a live region. The confirmed scope recovery sits beside it.
+    '    <section class="panel op-card" aria-labelledby="op-title"><h2 id="op-title">운용 현황</h2>'
+    '<dl class="info-rows" data-testid="op-summary">'
+    '<div><dt>투자 대상</dt><dd id="op-target">확인 중…</dd></div><div><dt>진입</dt><dd id="op-entry">확인 중…</dd></div>'
+    '<div><dt>청산</dt><dd id="op-exit">확인 중…</dd></div><div><dt>상태</dt><dd id="op-state" role="status" aria-live="polite">확인 중…</dd></div>'
+    '<div><dt>적용</dt><dd id="op-applied">확인 중…</dd></div></dl>'
+    '<div class="scope-recovery" id="scope-recovery-box"><p id="scope-recovery-note" class="context"></p>'
+    '<button type="button" id="scope-recover" data-testid="scope-recovery" hidden>관리 범위를 자동매매 보유분으로 변경</button></div></section>\n'
     '    <form id="settings-form" novalidate>\n'
-    '    <section class="panel budget-card" aria-labelledby="budget-title"><div class="budget-top"><h2 id="budget-title">투자 자금</h2><p>자동투자에 사용할 최대 금액</p></div>'
-    '<label class="field-label" for="budget">자동투자 최대 사용 금액</label>'
+    '    <section class="panel budget-card" aria-labelledby="budget-title"><div class="budget-top"><h2 id="budget-title">운용 금액</h2><p>자동투자에 사용할 최대 금액</p></div>'
+    '<label class="field-label" for="budget">운용 금액 (자동투자 최대 사용 금액)</label>'
     '<div class="amount-input"><input id="budget" type="text" inputmode="numeric" autocomplete="off" aria-describedby="budget-help"><span>원</span></div>'
     '<input id="budget-slider" aria-label="자동투자 비율" type="range" min="0" max="100" step="1">'
     '<div class="range-labels"><span>0%</span><span id="budget-percent">50%</span><span id="budget-max">100%</span></div>'
     '<div class="ratio" aria-label="빠른 투자 비율"><button type="button" data-ratio="25">25%</button><button type="button" data-ratio="50">50%</button>'
     '<button type="button" data-ratio="75">75%</button><button type="button" data-ratio="100">100%</button></div>'
     '<p class="context" id="budget-help">모의 총자산의 0~100% 안에서 정할 수 있습니다. 자동매매가 보유·매수할 수 있는 최대 금액이며 직접 하는 모의 주문에는 적용되지 않습니다.</p></section>\n'
-    '    <dl class="info-rows"><div><dt>투자 대상</dt><dd id="sector-help">국내 주식 · FOLIO 추천 (업종·종목은 직접 고르지 않습니다)</dd></div>'
-    '<div><dt>청산 기준</dt><dd id="exit-help">FOLIO 기본 기준 · 매수분마다 기록되며 보유 종목 상세에서 확인할 수 있습니다</dd></div></dl>\n'
     '    ')
 html, n = re.subn(r'<div class="notice settings-intro">.*?<div id="settings-error"', lambda m: SETTINGS_NEW + '<div id="settings-error"', html, count=1, flags=re.S)
 assert n == 1
@@ -151,6 +158,16 @@ POLISH_CSS = """
 .info-rows>div{display:grid;grid-template-columns:96px minmax(0,1fr);gap:14px;padding:12px 24px;font-size:13px}
 .info-rows>div+div{border-top:1px solid var(--line)}.info-rows dt{color:var(--muted)}.info-rows dd{margin:0;color:#c1c0cd}
 .pagedbox{display:flex;flex-direction:column}
+.op-card{max-width:760px;padding:16px 0 0;margin-bottom:16px}.op-card h2{font-size:16px;padding:0 24px 10px}
+.op-card .info-rows{border:0;border-radius:0;margin:0;max-width:none}.op-card .info-rows dd{overflow-wrap:anywhere}
+.scope-recovery{padding:0 24px 16px}.scope-recovery:empty{display:none}.scope-recovery .context{overflow-wrap:anywhere;margin-bottom:8px}
+#scope-recover[hidden],#scope-recovery-note[hidden]{display:none}#scope-recover{white-space:normal;max-width:100%}
+/* FOLIO-SKL-01: recent-records panel + long-text wrapping (a long unbroken token must never widen the page) */
+.recent-row{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:12px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}
+.recent-row strong{font-size:13px;font-weight:500;overflow-wrap:anywhere}.recent-row small{display:block;font-size:11px;margin-top:2px;overflow-wrap:anywhere}.recent-row .time{color:var(--muted);font-size:11px;text-align:right}
+.record summary>div,.recent-row>div{min-width:0}.record summary strong,.record summary small,.record-content p,.record-content .notice{overflow-wrap:anywhere}
+@media(min-width:1600px){#paper-home>.recent{grid-column:1/-1}}
+@media(max-width:640px){.recent-row{grid-template-columns:44px minmax(0,1fr)}.recent-row .time{grid-column:2;text-align:left}}
 
 @media(min-width:851px){
  .panel{padding:20px;margin-bottom:16px}.heading{margin-bottom:14px}.tabs{margin-bottom:16px}.control{margin-bottom:16px;padding:11px 18px}
@@ -159,6 +176,15 @@ POLISH_CSS = """
 }
 @media(min-width:1600px){#paper-history:not([hidden]){align-items:stretch}#paper-history>.panel{display:flex;flex-direction:column}}
 @media(max-width:850px){.info-rows>div{grid-template-columns:80px minmax(0,1fr);padding:11px 16px}.budget-card{padding:16px}}
+@media(max-width:640px){.info-rows>div{grid-template-columns:1fr;gap:2px;padding:10px 16px}.op-card h2,.scope-recovery{padding-left:16px;padding-right:16px}.op-card{padding-top:14px}}
+.op-card dd{line-height:1.5}.scope-recovery:not(:has(button:not([hidden]))){display:none}.op-card .info-rows{margin-bottom:6px}
+/* FINALIZE-02: desktop settings = 운용 현황 | 운용 금액 side by side (display:contents lifts the form's children into the grid); under 1024px stays one column. */
+@media(min-width:1024px){
+ #paper-settings:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px;align-items:stretch}
+ #paper-settings>.settings-intro,#settings-form>#settings-error,#settings-form>.savebar{grid-column:1/-1}
+ #settings-form{display:contents}
+ .op-card,.budget-card{max-width:none;margin-bottom:12px}
+}
 """
 i = html.rindex("</style>")
 html = html[:i] + POLISH_CSS + html[i:]
@@ -169,6 +195,13 @@ for ident in ("home-holdings", "all-holdings", "records"):
 # --- the synthetic/status badge is the first span of .topbar .right; the preview hides it under 1200px, which would
 # hide the "synthetic" warning on narrow screens. Never reintroduce that rule (checked-in page removed it on purpose).
 html = sub(html, ".topbar .right span:first-child{display:none}", "")
+# FOLIO-SKL-01 UI03: the settings tab is named 운용 설정 (the only editable value is the operating amount).
+html = sub(html, 'data-tab="settings">투자 설정</button>', 'data-tab="settings">운용 설정</button>')
+# FOLIO-SKL-01 UI01: recent-records panel (newest 5) on the home tab; the full list stays in 투자 내역.
+html = sub(html, '<div class="table-wrap pagedbox" id="home-holdings"></div></article>',
+           '<div class="table-wrap pagedbox" id="home-holdings"></div></article>\n'
+           '    <article class="panel recent" data-testid="recent-records" aria-labelledby="recent-title"><div class="row section-head"><div><h2 id="recent-title">최근 기록</h2><p class="sub" id="recent-count"></p></div>'
+           '<button class="link small" data-go-history>전체 기록 보기 →</button></div><div id="recent-list"></div></article>')
 
 # --- demo-only pages, footer, script
 html = cut(html, '  <section id="page-assets"', '</section>\n </main>', ' </main>')

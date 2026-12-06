@@ -41,7 +41,9 @@ async function api(path, options = {}) {
   if (res.status === 401) { location.replace('/login'); throw new Error('로그인이 필요합니다.'); }
   if (!res.ok) {
     const e = await res.json().catch(() => ({ detail: '요청에 실패했습니다.' }));
-    throw new Error(typeof e.detail === 'string' ? e.detail : '입력값을 확인하세요.');
+    const err = new Error(typeof e.detail === 'string' ? e.detail : '입력값을 확인하세요.');
+    err.rejected = true;   // the server answered with a definite refusal (a network failure / timeout has no such mark = outcome unknown)
+    throw err;
   }
   return res.json();
 }
@@ -49,26 +51,79 @@ function toast(t) { clearTimeout(toastTimer); $('#toast').textContent = t; $('#t
 const copy = x => JSON.parse(JSON.stringify(x));
 const fromServer = s => ({ budget: s.budget });
 const toServer = d => ({ budget: d.budget });
-const total = () => num(st.account.total_asset);
+const total = () => st && st.account ? num(st.account.total_asset) : NaN;
+const usable = () => !!st && !statusErr;   // a verified, current status response is held (fail closed otherwise)
+const validStatus = s => !!s && !!s.run && typeof s.run.state === 'string' && Array.isArray(s.run.held_symbols) && Array.isArray(s.holdings) && Array.isArray(s.trades) && Array.isArray(s.decisions) && !!s.account && !!s.settings && !!s.risk && !!s.pnl && Array.isArray(s.series);
 const summary = s => '운용 금액 ' + (Number.isFinite(s.budget) ? won(s.budget) : '입력 필요');
 const cls = n => n > 0 ? 'up' : n < 0 ? 'down' : '';
 
 // ---------------------------------------------------------------- load / refresh
+// FOLIO-UI-FINALIZE-02: every reply (status GET and control/settings/reset mutations) goes through the same ordering rules (admit/applyStatus, below).
 async function refresh() {
+  const issued = ++clock;
+  let applied = false;
   try {
-    st = await api('/paper/mvp/status?period=' + (tab === 'history' ? historyPeriod : period));
+    const next = await api('/paper/mvp/status?period=' + (tab === 'history' ? historyPeriod : period));
+    if (!validStatus(next)) { if (isStale(issued)) return; throw new Error('서버 응답이 올바르지 않습니다'); }
+    if (!admit(next, issued, 'get')) return;
+    applyStatus(next, issued); applied = true; statusErr = '';
     st.holdings.forEach(h => { if (h.name) knownNames.set(h.symbol, h.name); });
     if (!saved) { saved = fromServer(st.settings); draft = copy(saved); renderSettings(); }
     else if (!dirty && tab !== 'settings') { saved = fromServer(st.settings); draft = copy(saved); }
     render();
   } catch (e) {
-    $('#run-label').className = 'amber'; $('#run-label').innerHTML = '<i class="dot"></i> 상태 확인 실패';
-    $('#run-reason').textContent = e.message + ' · 현재 실행 상태를 확인할 수 없습니다. 화면의 이전 정보는 최신이 아닐 수 있습니다.';
-    $('#run-next').textContent = '실행 중일 수 있으니 연결을 확인한 뒤 새로고침하세요.';
-    $('#start').disabled = $('#pause').disabled = true;
+    if (!applied && isStale(issued)) return;   // an error from a request older than what is already shown says nothing about now
+    appliedIssue = Math.max(appliedIssue, issued); failClosed((e && e.message) || '상태 확인 실패');
   }
 }
-function render() { renderRun(); renderHome(); renderHistory(); if (tab === 'settings') settingSummary(); }
+// FOLIO-UI-FINALIZE-01: a failed / invalid response removes everything derived from the earlier one (summary rows, scope-repair
+// action and note, emergency-reset shortcut). The retained `st` is never used to enable an action while statusErr is set.
+function failClosed(message) {
+  statusErr = message;
+  $('#run-label').className = 'amber'; $('#run-label').innerHTML = '<i class="dot"></i> 상태 확인 실패';
+  $('#run-reason').textContent = message + ' · 현재 실행 상태를 확인할 수 없습니다. 화면의 이전 정보는 최신이 아닐 수 있습니다.';
+  $('#run-next').textContent = '실행 중일 수 있으니 연결을 확인한 뒤 새로고침하세요.';
+  $('#start').disabled = $('#pause').disabled = true;
+  // Unknown status must never remove the way to stop: emergency stop stays available regardless of the (stale) snapshot, except while
+  // its own request is in flight. Nothing is started, stopped or reset automatically.
+  $('#emergency').disabled = emergencyBusy > 0; $('#emergency').textContent = '긴급정지';
+  $('#scope-recover').hidden = true; $('#scope-recovery-note').textContent = ''; $('#emergency-reset').hidden = true;
+  renderOp(); settingSummary();
+}
+function render() { statusErr = ''; renderRun(); renderOp(); renderHome(); renderHistory(); if (tab === 'settings') settingSummary(); }
+
+// FOLIO-SKL-01 UI02: operating summary, derived only from the last verified status response (textContent only: server text is never parsed as HTML).
+function renderOp() {
+  const set = (id, t) => { $('#op-' + id).textContent = t; };
+  const rows = t => ['target', 'entry', 'exit', 'state', 'applied'].forEach(k => set(k, t));
+  if (statusErr) { rows('확인할 수 없음'); set('state', '상태 확인 실패 · 이전 정보는 최신이 아닐 수 있습니다 (' + statusErr + ')'); return; }
+  if (!st) { rows('확인 중…'); return; }
+  const r = st.run;
+  if (!r || typeof r.state !== 'string') { rows('알 수 없음 · 서버 응답에 상태가 없습니다'); return; }
+  const scope = typeof st.management_scope === 'string' ? st.management_scope : null, held = (r.held_symbols || []).length;
+  const latched = r.state === 'emergency', risk = st.risk || {};
+  set('target', '국내 주식 · FOLIO 추천 (업종·종목은 직접 고르지 않습니다)');
+  let entry, exit;
+  if (st.ready_reason) entry = '진입 불가 · ' + st.ready_reason;
+  else if (latched) entry = '진입 중지 · 긴급정지 상태';
+  else if (r.state === 'blocked') entry = '진입 제한 · ' + (r.blocked_reason || '사유를 알 수 없습니다');
+  else if (scope === null) entry = '알 수 없음 · 관리 범위를 확인할 수 없습니다';
+  else if (scope !== 'AUTO') entry = '시작 불가 · 관리 범위가 ' + (SCOPE_LABEL[scope] || scope) + '입니다';
+  else if (r.running) entry = st.data_source !== 'SYNTHETIC' ? '신규 진입 보류 · 검증된 시장 데이터 소스가 연결되지 않았습니다'
+    : risk.new_buys_allowed === false ? '진입 제한 · ' + (risk.block_reason || '사유를 알 수 없습니다')
+    : risk.new_buys_allowed !== true ? '알 수 없음'
+    : st.real_data_verified === true ? '신규 진입 판단 중 (실행 중)' : '합성(가상) 데이터로만 판단 · 실제 시장 데이터 미검증';
+  else if (r.state === 'idle' || r.state === 'stopped') entry = (r.state === 'idle' ? '시작 전' : '일시정지') + ' · 신규 진입 없음' + (risk.new_buys_allowed === false ? ' · 제한: ' + (risk.block_reason || '사유 없음') : '');
+  else entry = '알 수 없음';
+  if (r.running) exit = '보유분 손절·익절 감시 중' + (held ? ' · 보유 ' + held + '종목' : '');
+  else if (r.state === 'idle') exit = '시작 전 · 감시 없음';
+  else if (r.state === 'stopped' || latched) exit = '감시 멈춤 · 보유 주식은 매도하지 않았습니다' + (held ? ' (보유 ' + held + '종목)' : '');
+  else exit = '알 수 없음';
+  const stateText = { idle: '대기 (시작 전)', running: '실행 중', stopped: '일시정지', emergency: '긴급정지', blocked: '진입 제한' }[r.state] || '알 수 없음';
+  set('entry', entry); set('exit', exit); set('state', stateText + (r.label && r.label !== stateText ? ' · ' + r.label : ''));
+  const s = st.settings && Number.isFinite(Number(st.settings.budget)) ? Number(st.settings.budget) : null;
+  set('applied', (s === null ? '운용 금액 알 수 없음' : '운용 금액 ' + won(s) + ' (서버 저장값, 신규 매수부터 적용)') + ' · 관리 범위 ' + (scope === null ? '알 수 없음' : SCOPE_LABEL[scope] || scope));
+}
 
 // ---------------------------------------------------------------- control strip
 const SCOPE_LABEL = { CURRENT: '선택 종목 보유분 포함', ALL: '전체 보유분 포함', AUTO: '자동매매 보유분' };
@@ -78,57 +133,126 @@ function renderRun() {
   $('#run-label').className = tone; $('#run-label').innerHTML = '<i class="dot"></i> ' + esc(r.label);
   let reason = r.message;
   if (r.state === 'idle') reason = '저장된 운용 금액으로 모의 운용을 시작할 수 있어요.';
-  if (st.ready_reason) reason = st.ready_reason;
   if (!r.running && r.state !== 'idle') reason = (held ? '보유 ' + held + '종목이 있습니다. ' : '') + '신규 판단·주문이 멈춰 있습니다.';
   if (r.state === 'blocked') reason = r.blocked_reason;
+  // FOLIO-SKL-01 UI04: a missing/ambiguous PAPER account is reported as-is (never hidden by the stop text); this page never creates, resets, switches or guesses an account.
+  if (st.ready_reason) reason = st.ready_reason;   // exact backend text, nothing appended
   $('#run-reason').textContent = reason;
   const src = st.data_source === 'SYNTHETIC' ? '합성(가상) 시장 데이터로 검증 중 · 실제 시장 데이터는 아직 검증되지 않았습니다.' : '검증된 시장 데이터 소스가 연결되지 않았습니다 · 신규 진입은 보류되고 보유분 감시만 합니다.';
   $('#run-next').textContent = r.running ? '실행 중 · 보유분 손절·익절 감시가 켜져 있습니다. ' + src : r.stop_note + (r.state === 'emergency' ? ' 긴급정지의 실제 보장 범위는 일시정지와 같으며 별도 검증되지 않았습니다.' : '');
-  $('#prepare').hidden = !st.ready_reason;
   const latched = r.state === 'emergency';
-  $('#start').disabled = r.running || latched || !!st.ready_reason || (st.management_scope || 'AUTO') !== 'AUTO'; $('#start').textContent = r.state === 'stopped' ? '다시 시작' : '시작';
+  // Start stays disabled unless the scope is verified AUTO (a missing/unknown scope is not assumed AUTO).
+  const scope = typeof st.management_scope === 'string' && st.management_scope ? st.management_scope : null, scopeBtn = $('#scope-recover');
+  $('#start').disabled = r.running || latched || !!st.ready_reason || scope !== 'AUTO' || locked(); $('#start').textContent = r.state === 'stopped' ? '다시 시작' : '시작';
   // Only a server-confirmed save is shown as persisted; an unsaved latch keeps the warning and allows an explicit retry.
   const unsaved = latched && !!(st.emergency && st.emergency.unsaved);
-  $('#pause').disabled = r.state !== 'running'; $('#emergency').disabled = latched && !unsaved;
+  $('#pause').disabled = r.state !== 'running' || locked(); $('#emergency').disabled = (latched && !unsaved) || emergencyBusy > 0;
   $('#emergency').textContent = unsaved ? '긴급정지 다시 시도' : '긴급정지';
   const rs = $('#emergency-reset'); rs.hidden = !latched || unsaved;
   if (unsaved) {
     $('#run-reason').textContent = '긴급정지는 이 서버에서만 적용되었고 아직 저장되지 않았습니다. 자동매매는 시작되지 않지만 서버 재시작 후에는 유지되지 않을 수 있습니다. 긴급정지를 다시 시도하세요.';
     $('#run-next').textContent = '저장이 확인될 때까지 이 경고가 유지됩니다. 보유 주식은 매도하지 않았습니다.';
-  } else if (latched) {
+  } else if (latched && !st.ready_reason) {
     $('#run-reason').textContent = '긴급정지 상태입니다. 해제하기 전에는 자동매매를 시작할 수 없습니다. 새로고침·로그아웃·서버 재시작 후에도 유지됩니다.';
     $('#run-next').textContent = '긴급정지로 신규 판단·주문과 청산 감시가 멈췄고 보유 주식은 매도하지 않았습니다. 해제하면 일시정지 상태가 되며, 자동매매는 직접 다시 시작해야 합니다.';
   }
   // PR-FIX-01: start refuses a non-AUTO management scope (e.g. a pre-existing LIVE-copy account). Show it and offer an explicit, confirmed recovery.
-  const scope = st.management_scope || 'AUTO', scopeBtn = $('#scope-recover');
-  scopeBtn.hidden = scope === 'AUTO' || r.running;
-  if (scope !== 'AUTO' && !latched && !unsaved && !st.ready_reason) {
-    $('#run-reason').textContent = "이 계좌의 관리 범위가 '" + (SCOPE_LABEL[scope] || scope) + "'라서 시작할 수 없습니다. '관리 범위를 자동매매 보유분으로 변경'으로 바꿀 수 있습니다.";
+  // FOLIO-SKL-01 UI05: recovery only for a server-verified non-AUTO scope while not running (hidden for AUTO / missing / error).
+  scopeBtn.hidden = !(scope && scope !== 'AUTO' && !r.running && !statusErr);
+  $('#scope-recovery-note').textContent = scopeBtn.hidden ? '' : "이 계좌의 관리 범위가 '" + (SCOPE_LABEL[scope] || scope) + "'입니다. 자동매매 보유분으로 바꾸면 시작할 수 있습니다. 변경해도 자동매매는 시작되지 않습니다.";
+  if (scope && scope !== 'AUTO' && !latched && !unsaved && !st.ready_reason) {
+    $('#run-reason').textContent = "이 계좌의 관리 범위가 '" + (SCOPE_LABEL[scope] || scope) + "'라서 시작할 수 없습니다. 운용 설정 탭에서 '관리 범위를 자동매매 보유분으로 변경'할 수 있습니다.";
+  } else if (!scope && !latched && !unsaved && !st.ready_reason) {
+    $('#run-reason').textContent = '관리 범위를 확인할 수 없어 시작할 수 없습니다.';
   }
   $('#source-badge').textContent = st.data_source === 'SYNTHETIC' ? 'PAPER · 합성 데이터' : 'PAPER · 데이터 소스 미연결';
   $('#source-badge').className = 'badge ' + (st.data_source === 'SYNTHETIC' ? 'amber' : 'neutral');
 }
+// ---------------------------------------------------------------- FOLIO-UI-FINALIZE-02: reply ordering and operation locks
+// A newer request does NOT prove a newer server state, so no reply simply overwrites `st`. Each request gets an issue tick (`clock`); `appliedIssue` is the
+// issue tick of the reply now shown and `writeDone` the tick at which the latest mutation finished. Rules (admit):
+//  - server snapshot time (checked_at) older than the shown one -> refused, whatever the order of arrival;
+//  - an emergency (latched) reply is never refused otherwise (fails safe: it can only lock the page; the next poll corrects a stale one);
+//  - a non-latched reply replaces a latched state only if it is a status GET or the explicit emergency-reset reply issued AFTER the latched state was shown
+//    (and after the last finished mutation). A late start/pause/settings reply or a pre-stop GET can therefore never clear or bypass the latch;
+//  - otherwise a reply must have been issued after the shown state and after the last finished mutation (server time may prove a mutation reply newer).
+// A refused mutation reply triggers a fresh status GET (never an automatic start/stop/reset). While an operation is unresolved (in flight, or failed with an
+// unknown outcome) Start/Pause stay disabled; the emergency stop stays available except while its own request is in flight.
+let statusErr = '';   // non-empty after a failed status refresh (cleared by the next verified response)
+let clock = 0, appliedIssue = 0, writeDone = 0, unresolvedAt = 0, latchSeenAt = 0, resetAt = 0, emergencyBusy = 0, opBusy = 0;   // latchSeenAt: tick when a latched state was last shown
+const STALE_NOTE = '다른 요청이 먼저 처리되어 이 응답은 반영하지 않았습니다. 최신 상태를 다시 확인합니다.';
+const tsOf = s => { const t = Date.parse(s && s.checked_at); return Number.isFinite(t) ? t : NaN; };
+const isLatched = s => !!s && !!s.run && s.run.state === 'emergency';
+const locked = () => emergencyBusy > 0 || opBusy > 0 || unresolvedAt > 0;
+const isStale = issued => issued < appliedIssue || issued < writeDone;
+function admit(next, issued, kind) {   // kind: 'get' | 'write' | 'reset'
+  if (!st) return true;
+  const nt = tsOf(next), ct = tsOf(st), both = Number.isFinite(nt) && Number.isFinite(ct);
+  const after = issued > appliedIssue && issued > writeDone;
+  // An older server time normally refuses a reply. But a server clock that stepped back must not hide an emergency stop: a latched reply to a request
+  // issued after the shown state is applied (request order proves it is newer). A non-latched older reply stays refused (fail closed).
+  if (isLatched(next) && kind === 'emergency') return true;   // the server's own answer to the emergency-stop request: always shown (can only lock the page)
+  if (both && nt < ct) return isLatched(next) && issued > resetAt;   // older server time: a latched reply is refused only if it was issued before the last confirmed reset (clock rollback must not hide a stop)
+  if (isLatched(next)) return true;
+  if (isLatched(st)) return (kind === 'get' || kind === 'reset') && after && issued > latchSeenAt;   // only a request issued after the latch was SHOWN can clear it
+  return after || (kind !== 'get' && both && nt > ct);
+}
+function applyStatus(next, issued) { st = next; appliedIssue = Math.max(appliedIssue, issued); if (isLatched(next)) latchSeenAt = ++clock;   // never move backwards: an old-issued latched reply must not re-open the door to older replies
+  if (issued > unresolvedAt) unresolvedAt = 0; }
+function relock() {   // repaint the buttons after an operation starts/settles without trusting a failed/unknown status
+  if (st && st.run && !statusErr) renderRun();
+  else { $('#start').disabled = $('#pause').disabled = true; $('#emergency').disabled = emergencyBusy > 0; }
+}
+function beginOp(kind) {   // kind: 'write' | 'reset' | 'emergency'
+  if (kind === 'emergency') emergencyBusy++; else opBusy++;
+  const h = { kind, t: ++clock, done: false }; relock(); return h;
+}
+function leaveOp(h) { h.done = true; if (h.kind === 'emergency') emergencyBusy--; else opBusy--; }
+// Returns true when the reply (a status snapshot, or none for PUT /paper/management) was applied to `st`.
+function settleOp(h, next) {
+  if (h.done) return false;
+  leaveOp(h);
+  const ok = next === undefined || admit(next, h.t, h.kind === 'reset' ? 'reset' : h.kind === 'emergency' ? 'emergency' : 'write');
+  if (next !== undefined && ok) { applyStatus(next, h.t); if (h.kind === 'reset') resetAt = ++clock; }
+  writeDone = ++clock;
+  if (!ok) unresolvedAt = ++clock;   // a refused mutation reply leaves its outcome unknown: Start/Pause stay locked until a fresh status is applied   // a status read issued before this point may predate the mutation
+  return ok;
+}
+function failOp(h, e) {
+  if (h.done) return;
+  leaveOp(h);
+  if (h.kind === 'emergency' || !(e && e.rejected)) unresolvedAt = ++clock;   // outcome unknown until a fresh status is applied
+  relock();
+}
 async function control(path, ok) {
-  try { st = await api(path, { method: 'POST' }); render(); toast(ok); } catch (e) { toast(e.message); }
+  const h = beginOp('write'); let next;
+  try { next = await api(path, { method: 'POST' }); } catch (e) { failOp(h, e); toast(e.message); return; }
+  if (settleOp(h, next)) { render(); toast(ok); } else { relock(); toast(STALE_NOTE); refresh(); }
 }
 $('#start').onclick = () => { if (dirty) { toast('저장하지 않은 설정이 있습니다. 설정 저장·적용 후 시작하세요.'); return; } control('/paper/mvp/start', '자동매매를 시작했습니다. 모든 거래는 가상이며 실제 주문은 없습니다.'); };
-{ const b = document.createElement('button'); b.id = 'scope-recover'; b.hidden = true; b.textContent = '관리 범위를 자동매매 보유분으로 변경'; $('#prepare').after(b); }
+$('#start').disabled = true;   // Start stays disabled until a status response has been verified
 $('#scope-recover').onclick = async () => {
   if (!confirm("관리 범위를 '자동매매 보유분'으로 변경할까요?\n계좌의 현금·보유 종목·주문 기록은 그대로 두고, 수동 보유분은 자동매매 관리에서 제외됩니다. 이 계좌의 전략 성과 기준값이 새로 시작됩니다.\n변경해도 자동매매는 시작되지 않습니다.")) return;
-  try { await api('/paper/management', { method: 'PUT', body: JSON.stringify({ scope: 'AUTO' }) }); await refresh(); toast("관리 범위를 '자동매매 보유분'으로 변경했습니다. 자동매매는 시작되지 않았습니다."); } catch (e) { toast(e.message); }
+  const btn = $('#scope-recover'); btn.disabled = true;   // one request at a time
+  const h = beginOp('write');
+  try { await api('/paper/management', { method: 'PUT', body: JSON.stringify({ scope: 'AUTO' }) }); settleOp(h); await refresh(); toast("관리 범위를 '자동매매 보유분'으로 변경했습니다. 자동매매는 시작되지 않았습니다."); } catch (e) { failOp(h, e); toast(e.message); }
+  finally { btn.disabled = false; }
 };
-$('#prepare').onclick = async () => {
-  try { await api('/paper/accounts/EXPERIMENT/select', { method: 'POST' }); saved = null; await refresh(); toast('가상 1,000만원 모의계좌를 준비했습니다. 실제 계좌와 연결되지 않습니다.'); } catch (e) { toast(e.message); }
-};
+// FOLIO-SKL-01 UI04: removed the $('#prepare').onclick account-preparation button (no account creation/selection from this page).
 { const b = document.createElement('button'); b.id = 'emergency-reset'; b.hidden = true; b.textContent = '긴급정지 해제'; $('#emergency').after(b); }
 $('#emergency-reset').onclick = async () => {
   if (!confirm('긴급정지를 해제할까요?\n해제해도 자동매매는 시작되지 않고 일시정지 상태가 됩니다. 시작은 직접 해야 합니다.')) return;
-  try { st = await api('/paper/mvp/emergency-reset', { method: 'POST', body: JSON.stringify({ confirm: true }) }); render(); toast('긴급정지를 해제했습니다. 자동매매는 시작되지 않았습니다.'); } catch (e) { toast(e.message); }
+  const h = beginOp('reset'); let next;
+  try { next = await api('/paper/mvp/emergency-reset', { method: 'POST', body: JSON.stringify({ confirm: true }) }); } catch (e) { failOp(h, e); toast(e.message); return; }
+  if (settleOp(h, next)) { render(); toast('긴급정지를 해제했습니다. 자동매매는 시작되지 않았습니다.'); } else { relock(); toast(STALE_NOTE); refresh(); }
 };
 $('#pause').onclick = () => control('/paper/mvp/stop', '일시정지했습니다. 보유 주식은 그대로 남고 청산 감시도 멈춥니다.');
 $('#emergency').onclick = async () => {
-  try { st = await api('/paper/mvp/emergency-stop', { method: 'POST' }); render(); toast('긴급정지했습니다. 보유 주식은 매도하지 않으며 청산 감시도 멈춥니다.'); }
-  catch (e) { toast(e.message); await refresh(); }   // a failed save still latches in memory: re-read so the unsaved warning and retry show
+  if (emergencyBusy > 0) return;   // one emergency request at a time (the button is disabled meanwhile)
+  const h = beginOp('emergency'); let next;
+  // a failed save still latches in memory: re-read so the unsaved warning and retry show
+  try { next = await api('/paper/mvp/emergency-stop', { method: 'POST' }); } catch (e) { failOp(h, e); toast(e.message); await refresh(); return; }
+  if (settleOp(h, next)) { render(); toast('긴급정지했습니다. 보유 주식은 매도하지 않으며 청산 감시도 멈춥니다.'); } else { relock(); toast(STALE_NOTE); await refresh(); }
 };
 
 // ---------------------------------------------------------------- home
@@ -137,7 +261,7 @@ function holdingTable(key) {
   if (!st.holdings.length) return '<div class="empty"><p>현재 보유 종목이 없습니다.</p><small>조건에 맞는 후보가 생기면 가상 매수합니다. 현금 보유도 정상 판단입니다.</small></div>';
   return '<table><thead><tr><th>종목</th><th>수량</th><th>평가금액</th><th>평가손익 · 수익률</th></tr></thead><tbody>' + pg.rows.map(h => {
     const p = num(h.profit), pct = h.profit_pct == null ? 0 : num(h.profit_pct);
-    return '<tr><td><div class="stockcell"><span class="stockicon">' + esc((h.name || h.symbol).slice(0, 1)) + '</span><div><button class="stockname" data-detail="' + esc(h.symbol) + '">' + esc(h.name || h.symbol) + ' ↗</button><small>' + esc(h.symbol) + '</small></div></div></td><td class="num">' + h.quantity + '주</td><td class="num">' + won(num(h.value)) + '</td><td class="num ' + cls(p) + '">' + signedWon(p) + '<span class="subnum">' + signedPct(pct) + '</span></td></tr>';
+    return '<tr><td><div class="stockcell"><span class="stockicon">' + esc((h.name || h.symbol).slice(0, 1)) + '</span><div><button class="stockname" data-detail="' + esc(h.symbol) + '">' + esc(h.name || h.symbol) + ' ↗</button><small>' + esc(h.symbol) + '</small></div></div></td><td class="num">' + esc(h.quantity) + '주</td><td class="num">' + won(num(h.value)) + '</td><td class="num ' + cls(p) + '">' + signedWon(p) + '<span class="subnum">' + signedPct(pct) + '</span></td></tr>';
   }).join('') + '</tbody></table>' + pagerHtml(key, pg);
 }
 function periodStart(k) {
@@ -164,6 +288,13 @@ function renderHome() {
   bindPagers('#home-holdings', 'home', renderHome);
   $$('[data-period]').forEach(e => { const on = e.dataset.period === period; e.classList.toggle('active', on); e.setAttribute('aria-pressed', on); });
   drawChart();
+  renderRecent();
+}
+// FOLIO-SKL-01 UI01: newest 5 records on the home tab; every record stays reachable in the 투자 내역 list.
+function renderRecent() {
+  const all = records(), top = all.slice(0, 5);
+  $('#recent-count').textContent = all.length ? '최근 ' + top.length + '건 · 전체 ' + all.length + '건은 투자 내역에서 모두 볼 수 있습니다' : '';
+  $('#recent-list').innerHTML = top.length ? top.map(x => '<div class="recent-row" data-testid="recent-row" data-at="' + esc(x.at) + '"><span class="badge ' + (x.type === '매도' ? 'neutral' : x.type === '관망' ? 'amber' : x.type === '제어' ? 'neutral' : '') + '">' + esc(x.type) + '</span><div><strong>' + esc(x.name) + '</strong><small>' + esc(x.label ? x.label + ' · ' : '') + esc(x.tag) + '</small></div><span class="time">' + esc(fmtTime(x.at)) + '</span></div>').join('') : '<div class="empty"><p>아직 기록이 없습니다.</p></div>';
 }
 function drawChart() {
   const start = periodStart(period), pts = st.series.map(([t, v]) => ({ t: new Date(t), v: num(v) })).filter(p => p.t >= start);
@@ -243,13 +374,17 @@ function modal(title, body, footer = '') {
 $('#modal-close').onclick = () => $('#modal').close();
 function detail(symbol) {
   const h = st.holdings.find(x => x.symbol === symbol); if (!h) return;
-  modal(h.name + ' · 매수분별 상세', '<div class="row"><span class="badge">PAPER · ' + esc(h.symbol) + '</span><small>가상 데이터 · 매수분 ' + h.lots.length + '개</small></div><div class="balance-strip"><span>보유 <strong>' + h.quantity + '주</strong></span><span>평가금액 <strong>' + won(num(h.value)) + '</strong></span><span>평가손익 <strong class="' + cls(num(h.profit)) + '">' + signedWon(num(h.profit)) + '</strong></span></div>' +
-    h.lots.map((l, i) => '<article class="lot"><div class="row"><span class="badge">매수분 ' + (i + 1) + '</span><small>' + esc(fmtFull(l.opened_at)) + ' · ' + l.quantity + '주</small></div><dl><div><dt>매수 기준단가 (비용 포함)</dt><dd>' + won(num(l.average_price)) + '</dd></div><div><dt>매수 당시 청산 기준</dt><dd>손절 ' + esc(l.stop_pct) + '% · 익절 ' + esc(l.take_pct) + '%</dd></div><div><dt>최대 보유 일수</dt><dd>' + esc(l.max_days) + '일</dd></div></dl><p class="context">이 청산 기준은 설정을 바꿔도 매도까지 유지됩니다.</p></article>').join(''));
+  modal(h.name + ' · 매수분별 상세', '<div class="row"><span class="badge">PAPER · ' + esc(h.symbol) + '</span><small>가상 데이터 · 매수분 ' + esc(h.lots.length) + '개</small></div><div class="balance-strip"><span>보유 <strong>' + esc(h.quantity) + '주</strong></span><span>평가금액 <strong>' + won(num(h.value)) + '</strong></span><span>평가손익 <strong class="' + cls(num(h.profit)) + '">' + signedWon(num(h.profit)) + '</strong></span></div>' +
+    h.lots.map((l, i) => '<article class="lot"><div class="row"><span class="badge">매수분 ' + (i + 1) + '</span><small>' + esc(fmtFull(l.opened_at)) + ' · ' + esc(l.quantity) + '주</small></div><dl><div><dt>매수 기준단가 (비용 포함)</dt><dd>' + won(num(l.average_price)) + '</dd></div><div><dt>매수 당시 청산 기준</dt><dd>손절 ' + esc(l.stop_pct) + '% · 익절 ' + esc(l.take_pct) + '%</dd></div><div><dt>최대 보유 일수</dt><dd>' + esc(l.max_days) + '일</dd></div></dl><p class="context">이 청산 기준은 설정을 바꿔도 매도까지 유지됩니다.</p></article>').join(''));
 }
 
 // ---------------------------------------------------------------- settings
 const changed = () => JSON.stringify(draft) !== JSON.stringify(saved);
 function settingSummary() {
+  if (!usable() || !draft) {   // loading / unknown / error: nothing is claimed and nothing can be saved
+    $('#draft-summary').textContent = '운용 금액 확인 중'; $('#save-status').textContent = statusErr ? '서버 상태를 확인할 수 없어 저장할 수 없습니다.' : '서버 상태를 확인하는 중입니다.';
+    $('#save-button').disabled = true; $('#budget-percent').textContent = '—'; return;
+  }
   const T = total(), percent = draft.budget / T * 100, run = st.run.running;
   $('#budget-percent').textContent = (isFinite(percent) ? percent : 0).toFixed(1) + '%'; $('#budget-slider').value = Math.max(0, Math.min(100, percent || 0));
   $('#budget-max').textContent = '100% · ' + won(T);
@@ -261,14 +396,16 @@ function settingSummary() {
   $('#settings-error').textContent = '';
 }
 function renderSettings() {
-  $('#budget').value = budgetText(draft.budget); settingSummary();
+  $('#budget').value = draft ? budgetText(draft.budget) : ''; settingSummary();
 }
 function validSettings(s) {
   const T = total();
+  if (!usable()) return '서버 상태를 확인할 수 없어 저장할 수 없습니다.';
   if (!Number.isInteger(s.budget) || s.budget < 1 || s.budget > T) return '자동매매 운용 금액은 1원 이상 ' + won(T) + ' 이하의 정수로 입력하세요.';
   return '';
 }
-$('#budget').oninput = () => {                       // thousands separators while typing/pasting; value stays a whole-won integer
+$('#budget').oninput = () => {
+  if (!draft) return;                     // thousands separators while typing/pasting; value stays a whole-won integer
   const el = $('#budget'), raw = el.value, before = raw.slice(0, el.selectionStart ?? raw.length).replace(/\D/g, '').length, d = digitsOnly(raw);
   draft.budget = d === '' ? NaN : Number(d);
   const text = d === '' ? '' : commas(d); el.value = text;
@@ -276,18 +413,21 @@ $('#budget').oninput = () => {                       // thousands separators whi
   if (document.activeElement === el) el.setSelectionRange(pos, pos);
   settingSummary();
 };
-$('#budget-slider').oninput = () => { draft.budget = Math.round(total() * Number($('#budget-slider').value) / 100); $('#budget').value = budgetText(draft.budget); settingSummary(); };
-$$('[data-ratio]').forEach(e => e.onclick = () => { draft.budget = Math.round(total() * Number(e.dataset.ratio) / 100); renderSettings(); });
+$('#budget-slider').oninput = () => { if (!usable() || !draft) return; draft.budget = Math.round(total() * Number($('#budget-slider').value) / 100); $('#budget').value = budgetText(draft.budget); settingSummary(); };
+$$('[data-ratio]').forEach(e => e.onclick = () => { if (!usable() || !draft) return; draft.budget = Math.round(total() * Number(e.dataset.ratio) / 100); renderSettings(); });
 $('#settings-form').onsubmit = async e => {
   e.preventDefault(); const err = validSettings(draft); if (err) { $('#settings-error').textContent = err; return; }
-  try { st = await api('/paper/mvp/settings', { method: 'PUT', body: JSON.stringify(toServer(draft)) }); saved = fromServer(st.settings); draft = copy(saved); dirty = false; render(); renderSettings(); toast('운용 금액을 저장·적용했습니다. 신규 매수부터 적용되며 기존 보유분의 청산 기준은 유지됩니다.'); }
+  const h = beginOp('write'); let next;
+  try { next = await api('/paper/mvp/settings', { method: 'PUT', body: JSON.stringify(toServer(draft)) }); } catch (error) { failOp(h, error); $('#settings-error').textContent = error.message; return; }
+  if (!settleOp(h, next)) { relock(); $('#settings-error').textContent = '저장 요청은 서버에서 처리되었을 수 있으나 이 응답은 화면에 반영하지 않았습니다. 최신 저장값을 다시 확인합니다. 확인 전에는 저장되었다고 보지 마세요.'; refresh(); return; }
+  try { saved = fromServer(st.settings); draft = copy(saved); dirty = false; render(); renderSettings(); toast('운용 금액을 저장·적용했습니다. 신규 매수부터 적용되며 기존 보유분의 청산 기준은 유지됩니다.'); }
   catch (error) { $('#settings-error').textContent = error.message; }
 };
-$('#revert').onclick = () => { draft = copy(saved); renderSettings(); toast('현재 적용값으로 되돌렸습니다.'); };
-$('#defaults').onclick = () => { draft = { budget: Math.round(total() / 2) }; renderSettings(); toast('초기값을 입력했습니다. 적용하려면 저장하세요.'); };
+$('#revert').onclick = () => { if (!saved) return; draft = copy(saved); renderSettings(); toast('현재 적용값으로 되돌렸습니다.'); };
+$('#defaults').onclick = () => { if (!usable()) return; draft = { budget: Math.round(total() / 2) }; renderSettings(); toast('초기값을 입력했습니다. 적용하려면 저장하세요.'); };
 // ---------------------------------------------------------------- tabs / boot
 function selectTab(t) {
-  if (t === 'settings' && tab !== 'settings') { draft = copy(saved); renderSettings(); }
+  if (t === 'settings' && tab !== 'settings') { if (saved) draft = copy(saved); renderSettings(); }
   tab = t;
   $$('[data-tab]').forEach(e => { const on = e.dataset.tab === t; e.classList.toggle('active', on); e.setAttribute('aria-selected', on); e.tabIndex = on ? 0 : -1; });
   ['home', 'settings', 'history'].forEach(x => $('#paper-' + x).hidden = x !== t);

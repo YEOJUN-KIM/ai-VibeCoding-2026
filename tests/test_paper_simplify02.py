@@ -146,7 +146,8 @@ class SettingsReducedToOperatingAmount(unittest.TestCase):
         self.assertIn(r"String(t).replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, 13)", js)           # digits only, no leading zeros, bounded length
         self.assertIn("draft.budget = d === '' ? NaN : Number(d);", js)                                   # whole-won integer (or invalid when empty)
         self.assertIn("!Number.isInteger(s.budget) || s.budget < 1 || s.budget > T", js)                   # range check kept
-        self.assertIn('id="prepare"', html)          # the retired /paper screen was the only other way to prepare the account
+        self.assertNotIn('id="prepare"', html)       # FOLIO-SKL-01 UI04: no account prepare/select/create control on this page (single existing default PAPER account)
+        self.assertNotRegex(js, r"\$\('#prepare'\)\.(onclick|hidden)\s*=")   # no handler / visibility wiring for a removed control
 
 
 class ManualOrderScreen(unittest.TestCase):
