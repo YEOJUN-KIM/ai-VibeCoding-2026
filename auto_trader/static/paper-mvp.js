@@ -1,7 +1,7 @@
 'use strict';
 // PAPER-MVP-01 page script. Every number comes from GET /paper/mvp/status; the page never invents data.
 // Writes: PUT /paper/mvp/settings ({budget} only), POST /paper/mvp/{start,stop,emergency-stop},
-// POST /paper/accounts/EXPERIMENT/select (prepare the virtual 10,000,000 KRW account). CSRF token from /auth/me.
+// CSRF token from /auth/me. FOLIO-SKL-01 UI04: this page never prepares/selects/creates an account (single existing default PAPER account).
 const $ = s => document.querySelector(s), $$ = s => Array.from(document.querySelectorAll(s));
 const num = v => Number(v), money = n => Math.round(n).toLocaleString('ko-KR'), won = n => money(n) + '원';
 const signedWon = n => (n > 0 ? '+' : n < 0 ? '−' : '') + won(Math.abs(n));

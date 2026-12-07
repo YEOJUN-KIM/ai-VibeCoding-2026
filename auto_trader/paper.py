@@ -48,6 +48,9 @@ def persisted(method):
     return wrapped
 
 
+from . import single_instance
+
+
 class EmergencyLatchError(RuntimeError):
     """The emergency-stop latch could not be saved. Automatic trading is already stopped and blocked in memory, but the
     block may not survive a server restart; the caller must report failure, never success."""
@@ -356,6 +359,8 @@ class PaperBroker:
     def submit(self, request: OrderRequest, *, signal_id=None, source="MANUAL", reason="", lot_id=None, acquired_at=None) -> Order:
         request_id = request.request_id or str(uuid4())
         with self._lock:
+            if not single_instance.allowed():      # database ownership lost/never acquired: no order of any source
+                raise ValueError("DB 단일 실행 권한이 없어 주문을 낼 수 없습니다. 서버를 재시작하세요.")
             if source != "MANUAL" and self.emergency_active():   # automatic orders only; manual orders keep their own checks
                 raise ValueError("긴급정지 상태에서는 자동 주문을 낼 수 없습니다.")
             prior = self._requests.get(request_id)

@@ -9,6 +9,7 @@ from typing import Callable
 from uuid import uuid4
 from ..ml.candidate_pipeline import capture_before, capture_after
 from . import KST
+from .. import single_instance
 from .strategies.base import SignalContext, TradingStrategy
 from .strategies.moving_average import MovingAverageStrategy
 from .sizing import buy_quantity
@@ -203,6 +204,8 @@ class TradingEngine:
     async def start(self) -> bool:
         if self.running or self.start_block:
             return False
+        if not single_instance.allowed():          # ownership of the database was lost: never start (fail closed)
+            return False
         if self.broker.emergency_active():       # PAPER-SAFETY-EMERGENCY-01: only an explicit reset clears the latch, never a start
             self.emergency_stopped = True
             return False
@@ -269,6 +272,10 @@ class TradingEngine:
     async def _run(self) -> None:
         try:
             while self.running:
+                if not single_instance.allowed():  # fenced: no further automatic orders
+                    self.running = False
+                    self.data_message = "DB 단일 실행 권한을 잃어 자동매매를 중지했습니다. 서버를 재시작하세요."
+                    break
                 if self.price_feed:
                     await self.poll_market()
                 else:

@@ -148,6 +148,12 @@ class SettingsReducedToOperatingAmount(unittest.TestCase):
         self.assertIn("!Number.isInteger(s.budget) || s.budget < 1 || s.budget > T", js)                   # range check kept
         self.assertNotIn('id="prepare"', html)       # FOLIO-SKL-01 UI04: no account prepare/select/create control on this page (single existing default PAPER account)
         self.assertNotRegex(js, r"\$\('#prepare'\)\.(onclick|hidden)\s*=")   # no handler / visibility wiring for a removed control
+        # UI04 contract (WIP itself removes the base-8b0cd96 prepare control): no code path selects/creates an account from this page;
+        # the default PAPER account flow is status-driven (server ready_reason shown, Start disabled until it is startable).
+        code = chr(10).join(l for l in js.splitlines() if not l.lstrip().startswith("//"))
+        self.assertNotIn("/paper/accounts", code)
+        self.assertNotIn("prepare", code.replace("// ", ""))
+        self.assertIn("ready_reason", code)
 
 
 class ManualOrderScreen(unittest.TestCase):
